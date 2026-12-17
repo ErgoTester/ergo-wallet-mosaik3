@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace 'org.ergoplatform.android'
+    namespace 'org.ergoplatformtest.android'
     compileSdk 35
 
     defaultConfig {
-        applicationId "org.ergoplatform.android"
+        applicationId "org.ergoplatformtest.android"
         minSdk 26
         targetSdk 36
         versionCode 2613
