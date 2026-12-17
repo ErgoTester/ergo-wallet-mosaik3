@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace 'org.ergoplatformtest.android'
+    namespace 'org.ergoplatform.android'
     compileSdk 35
 
     defaultConfig {
