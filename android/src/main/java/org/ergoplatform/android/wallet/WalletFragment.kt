@@ -78,7 +78,11 @@ class WalletFragment : Fragment(), WalletChooserCallback {
                     lastWalletList = walletAdapter.walletList
                     updateBalanceHero()
 
-                    // price and sync row stay visible without wallets, so only the list is hidden
+                    // Without a wallet the screen shows the ways to add one and nothing else:
+                    // no price and sync row, no buttons in the toolbar
+                    binding.statusRow.visibility =
+                        if (walletList.isEmpty()) View.GONE else View.VISIBLE
+                    requireActivity().invalidateOptionsMenu()
                     binding.recyclerview.visibility =
                         if (walletList.isEmpty()) View.GONE else View.VISIBLE
                     binding.emptyView.root.visibility =
@@ -98,22 +102,8 @@ class WalletFragment : Fragment(), WalletChooserCallback {
                 .navigate(R.id.createWalletDialog)
         }
 
-        binding.buttonHeroScan.setOnClickListener { (requireActivity() as? MainActivity)?.scanQrCode() }
         binding.buttonHeroReceive.setOnClickListener { onBalanceHeroAction(false) }
         binding.buttonHeroSend.setOnClickListener { onBalanceHeroAction(true) }
-        binding.heroHide.setOnClickListener {
-            val prefs = Preferences(requireContext())
-            prefs.hideBalances = !prefs.hideBalances
-            updateBalanceHero()
-            // wallet cards mask their balances as well
-            binding.recyclerview.adapter?.notifyDataSetChanged()
-        }
-        binding.heroCollapse.setOnClickListener {
-            val prefs = Preferences(requireContext())
-            prefs.walletHeroCollapsed = !prefs.walletHeroCollapsed
-            updateBalanceHero()
-        }
-
         val nodeConnector = WalletStateSyncManager.getInstance()
         val rotateAnimation =
             AnimationUtils.loadAnimation(requireContext(), R.anim.rotate_indefinitely)
@@ -190,33 +180,31 @@ class WalletFragment : Fragment(), WalletChooserCallback {
     private fun updateBalanceHero() {
         val binding = _binding ?: return
         val prefs = Preferences(requireContext())
-        // the card can be turned off in the settings
-        val hasWallets = lastWalletList.isNotEmpty() && prefs.showBalanceHero
-        val collapsed = prefs.walletHeroCollapsed
-        binding.heroCard.visibility = if (hasWallets) View.VISIBLE else View.GONE
-        binding.heroActions.visibility = if (collapsed) View.GONE else View.VISIBLE
-        binding.heroCollapse.setImageResource(
-            if (collapsed) R.drawable.ic_chevron_down_24 else R.drawable.ic_chevron_up_24
-        )
-        if (!hasWallets) return
+        // The card can be turned off in the settings. With a single wallet it would only
+        // repeat what the wallet card says, so it needs at least two.
+        val showHero = lastWalletList.size > 1 && prefs.showBalanceHero
+        binding.heroCard.visibility = if (showHero) View.VISIBLE else View.GONE
+        // Send and Receive are on the balance card. The wallet cards only carry them when
+        // that card is not shown, so they are always within reach on this screen.
+        (binding.recyclerview.adapter as? WalletAdapter)?.showTransactionButtons = !showHero
+        if (!showHero) return
 
-        val hideBalances = Preferences(requireContext()).hideBalances
-        binding.heroHide.setImageResource(
-            if (hideBalances) R.drawable.ic_visibility_off_24 else R.drawable.ic_visibility_24
-        )
-        binding.totalBalance.visibility = if (hideBalances) View.GONE else View.VISIBLE
-        binding.totalBalanceHidden.visibility = if (hideBalances) View.VISIBLE else View.GONE
-
+        val hideBalances = prefs.hideBalances
         val totalBalance = ErgoAmount(lastWalletList.sumOf { it.getBalanceForAllAddresses() })
-        binding.totalBalance.setAmount(totalBalance.toBigDecimal())
+        binding.totalBalance.text =
+            if (hideBalances) "••••••"
+            else totalBalance.toStringGrouped()
 
         val nodeConnector = WalletStateSyncManager.getInstance()
         if (hideBalances || !nodeConnector.hasFiatValue) {
             binding.totalFiat.visibility = View.GONE
         } else {
             binding.totalFiat.visibility = View.VISIBLE
-            binding.totalFiat.amount = nodeConnector.fiatValue.value * totalBalance.toDouble()
-            binding.totalFiat.setSymbol(nodeConnector.fiatCurrency.uppercase())
+            binding.totalFiat.text = "≈ " + formatFiatToString(
+                nodeConnector.fiatValue.value * totalBalance.toDouble(),
+                nodeConnector.fiatCurrency,
+                AndroidStringProvider(requireContext())
+            )
         }
     }
 
@@ -265,8 +253,28 @@ class WalletFragment : Fragment(), WalletChooserCallback {
         inflater.inflate(R.menu.fragment_wallet, menu)
     }
 
+    override fun onPrepareOptionsMenu(menu: Menu) {
+        super.onPrepareOptionsMenu(menu)
+        // no buttons as long as there is no wallet
+        val hasWallets = lastWalletList.isNotEmpty()
+        for (i in 0 until menu.size()) menu.getItem(i).isVisible = hasWallets
+        menu.findItem(R.id.menu_hide_balances)?.setIcon(
+            if (context?.let { Preferences(it).hideBalances } == true) R.drawable.ic_visibility_off_24
+            else R.drawable.ic_visibility_24
+        )
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.menu_hide_balances -> {
+                val prefs = Preferences(requireContext())
+                prefs.hideBalances = !prefs.hideBalances
+                updateBalanceHero()
+                // wallet cards mask their balances as well
+                binding.recyclerview.adapter?.notifyDataSetChanged()
+                requireActivity().invalidateOptionsMenu()
+                return true
+            }
             R.id.menu_scan_qr -> {
                 (requireActivity() as? MainActivity)?.scanQrCode()
                 return true
@@ -316,8 +324,17 @@ class WalletAdapter(initWalletList: List<Wallet>) :
         return cardViewHolder
     }
 
+    // whether the cards have their own Send and Receive buttons
+    var showTransactionButtons: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyDataSetChanged()
+            }
+        }
+
     override fun onBindViewHolder(holder: WalletViewHolder, position: Int) {
-        holder.bind(walletList.get(position))
+        holder.bind(walletList.get(position), showTransactionButtons)
     }
 
     override fun getItemCount(): Int {
@@ -327,7 +344,9 @@ class WalletAdapter(initWalletList: List<Wallet>) :
 }
 
 class WalletViewHolder(val binding: CardWalletBinding) : RecyclerView.ViewHolder(binding.root) {
-    fun bind(wallet: Wallet) {
+    fun bind(wallet: Wallet, showTransactionButtons: Boolean = true) {
+        binding.buttonReceive.visibility = if (showTransactionButtons) View.VISIBLE else View.GONE
+        binding.buttonSend.visibility = binding.buttonReceive.visibility
         binding.walletName.text = wallet.walletConfig.displayName
         val walletBalance = ErgoAmount(wallet.getBalanceForAllAddresses())
         binding.walletBalance.setAmount(walletBalance.toBigDecimal())
